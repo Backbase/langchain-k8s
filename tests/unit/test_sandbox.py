@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
+import re
+import shlex
 import threading
+from collections.abc import Iterator
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -349,6 +352,106 @@ class TestUploadFiles:
             assert results[0].error is None
             assert results[1].error == "permission_denied"
             sb.stop()
+
+    def test_upload_small_file_is_single_command(self) -> None:
+        mock = make_mock_client()
+        handle = mock._mock_sandbox_handle
+        with patch("k8s_agent_sandbox.SandboxClient", return_value=mock):
+            sb = KubernetesSandbox(template_name="t", namespace="n")
+            sb.upload_files([("/tmp/small.txt", b"x" * 1000)])
+            cmds = [c[0][0] for c in handle.commands.run.call_args_list]
+            assert len(cmds) == 1
+            assert ".b64part" not in cmds[0]
+            sb.stop()
+
+    def test_upload_large_file_is_chunked_under_arg_limit(self) -> None:
+        import base64 as b64
+
+        content = bytes(range(256)) * 1200  # ~300 KB, ~410 KB of base64
+        mock = make_mock_client()
+        handle = mock._mock_sandbox_handle
+        with patch("k8s_agent_sandbox.SandboxClient", return_value=mock):
+            sb = KubernetesSandbox(template_name="t", namespace="n")
+            results = sb.upload_files([("/tmp/big.bin", content)])
+            assert results[0].error is None
+            cmds = [c[0][0] for c in handle.commands.run.call_args_list]
+            assert len(cmds) > 3
+            assert all(len(c.encode()) < 128 * 1024 for c in cmds)
+            inner = [shlex.split(c)[2] for c in cmds]
+            chunks = [m.group(1) for c in inner if (m := re.search(r"printf '%s' '([A-Za-z0-9+/=]+)' >>", c))]
+            assert b64.b64decode("".join(chunks)) == content
+            assert "base64 -d /tmp/big.bin.b64part > /tmp/big.bin" in inner[-1]
+            sb.stop()
+
+    def test_upload_large_file_cleans_up_on_failure(self) -> None:
+        mock = make_mock_client()
+        handle = mock._mock_sandbox_handle
+        cmds: list[str] = []
+
+        def run_effect(cmd: str, timeout: int = 60) -> FakeExecutionResult:
+            cmds.append(cmd)
+            if ">>" in cmd and len(cmds) == 3:
+                return FakeExecutionResult(stderr="No space left on device", exit_code=1)
+            return FakeExecutionResult(exit_code=0)
+
+        handle.commands.run = run_effect
+        with patch("k8s_agent_sandbox.SandboxClient", return_value=mock):
+            sb = KubernetesSandbox(template_name="t", namespace="n")
+            results = sb.upload_files([("/tmp/big.bin", b"y" * 300_000)])
+            assert results[0].error is not None
+            assert "rm -f /tmp/big.bin.b64part" in cmds[-1]
+            assert not any("base64 -d" in c for c in cmds)
+            sb.stop()
+
+
+# ---------------------------------------------------------------------------
+# Async file operations
+# ---------------------------------------------------------------------------
+
+
+class TestAsyncFileOps:
+    """Async variants must apply the same virtual-mode resolution as the sync ones."""
+
+    @pytest.fixture()
+    def sb_handle(self) -> Iterator[tuple[KubernetesSandbox, MagicMock]]:
+        mock = make_mock_client()
+        with patch("k8s_agent_sandbox.SandboxClient", return_value=mock):
+            sb = KubernetesSandbox(template_name="t", namespace="n", virtual_mode=True, root_dir="/sandbox/a")
+            yield sb, mock._mock_sandbox_handle
+            sb.stop()
+
+    @staticmethod
+    def _commands(handle: MagicMock) -> list[str]:
+        cmds = [c[0][0] for c in handle.commands.run.call_args_list]
+        handle.commands.run.reset_mock()
+        return cmds
+
+    async def test_awrite_matches_write(self, sb_handle: tuple[KubernetesSandbox, MagicMock]) -> None:
+        sb, handle = sb_handle
+        sb.write("/large_tool_results/call_1", "hello")
+        sync_cmds = self._commands(handle)
+        await sb.awrite("/large_tool_results/call_1", "hello")
+        assert self._commands(handle) == sync_cmds
+
+    async def test_aedit_matches_edit(self, sb_handle: tuple[KubernetesSandbox, MagicMock]) -> None:
+        sb, handle = sb_handle
+        sb.edit("/notes.md", "old", "new")
+        sync_cmds = self._commands(handle)
+        await sb.aedit("/notes.md", "old", "new")
+        assert self._commands(handle) == sync_cmds
+
+    async def test_aread_als_aglob_agrep_match_sync(self, sb_handle: tuple[KubernetesSandbox, MagicMock]) -> None:
+        sb, handle = sb_handle
+        sb.read("/f.txt", 10, 5)
+        sb.ls("/dir")
+        sb.glob("*.py", "/")
+        sb.grep("needle", "/src", "*.py")
+        sync_cmds = self._commands(handle)
+        await sb.aread("/f.txt", 10, 5)
+        await sb.als("/dir")
+        await sb.aglob("*.py")
+        await sb.agrep("needle", "/src", "*.py")
+        assert self._commands(handle) == sync_cmds
 
 
 # ---------------------------------------------------------------------------

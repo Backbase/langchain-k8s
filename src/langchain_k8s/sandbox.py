@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import base64
 import logging
 import posixpath
@@ -40,6 +41,7 @@ logger = logging.getLogger(__name__)
 _DEFAULT_MAX_OUTPUT_SIZE = 1_048_576  # 1 MB
 _DEFAULT_COMMAND_TIMEOUT = 300  # 5 minutes
 _DEFAULT_ROOT_DIR = "/tmp"
+_UPLOAD_CHUNK_SIZE = 64 * 1024  # base64 chars per command; well under MAX_ARG_STRLEN (128 KiB)
 
 
 class KubernetesSandbox(BaseSandbox):
@@ -671,6 +673,47 @@ class KubernetesSandbox(BaseSandbox):
             path = self._root_dir
         return super().grep(pattern, path, glob)
 
+    # deepagents implements these by calling ``aexecute`` directly, which
+    # skips the sync overrides above.  Routing back through them keeps
+    # ``allow_prefixes`` and ``virtual_mode`` on the async (``ainvoke``) path.
+    # ``aexecute``, ``aupload_files`` and ``adownload_files`` already delegate
+    # to the sync methods via ``asyncio.to_thread``.
+
+    async def aread(self, file_path: str, offset: int = 0, limit: int = 2000) -> ReadResult:
+        """Async ``read`` that applies virtual-mode path resolution."""
+        return await asyncio.to_thread(self.read, file_path, offset, limit)
+
+    async def awrite(self, file_path: str, content: str) -> WriteResult:
+        """Async ``write`` that applies path policy before uploading."""
+        return await asyncio.to_thread(self.write, file_path, content)
+
+    async def aedit(
+        self,
+        file_path: str,
+        old_string: str,
+        new_string: str,
+        replace_all: bool = False,  # noqa: FBT001, FBT002
+    ) -> EditResult:
+        """Async ``edit`` that applies path policy before editing."""
+        return await asyncio.to_thread(self.edit, file_path, old_string, new_string, replace_all)
+
+    async def als(self, path: str) -> LsResult:
+        """Async ``ls`` that applies virtual-mode path resolution."""
+        return await asyncio.to_thread(self.ls, path)
+
+    async def agrep(
+        self,
+        pattern: str,
+        path: str | None = None,
+        glob: str | None = None,
+    ) -> GrepResult:
+        """Async ``grep`` that applies virtual-mode path resolution."""
+        return await asyncio.to_thread(self.grep, pattern, path, glob)
+
+    async def aglob(self, pattern: str, path: str | None = None) -> GlobResult:
+        """Async ``glob`` that applies virtual-mode path resolution."""
+        return await asyncio.to_thread(self.glob, pattern, path or "/")
+
     # -- File transfer ---------------------------------------------------------
 
     def upload_files(
@@ -721,10 +764,7 @@ class KubernetesSandbox(BaseSandbox):
                 results.append(FileUploadResponse(path=path, error=error))
                 continue
             try:
-                b64 = base64.b64encode(content).decode("ascii")
-                escaped_path = shlex.quote(resolved)
-                cmd = f"mkdir -p $(dirname {escaped_path}) && printf '%s' '{b64}' | base64 -d > {escaped_path}"
-                resp = self._run_raw(cmd)
+                resp = self._upload_one(resolved, content)
                 if resp.exit_code != 0:
                     file_error = _classify_error(resp.output)
                     logger.debug(
@@ -746,6 +786,34 @@ class KubernetesSandbox(BaseSandbox):
                 logger.warning("upload_files: sandbox=%s path=%s exception: %s", self.id, path, exc)
                 results.append(FileUploadResponse(path=path, error="invalid_path"))
         return results
+
+    def _upload_one(self, resolved: str, content: bytes) -> ExecuteResponse:
+        """Write *content* to *resolved*, splitting large payloads into chunks.
+
+        The runtime passes the whole ``sh -c`` command to the kernel as a
+        single argument, which Linux caps at ``MAX_ARG_STRLEN`` (128 KiB).
+        Payloads above ``_UPLOAD_CHUNK_SIZE`` are therefore appended to a
+        ``.b64part`` file chunk by chunk and decoded in place at the end.
+        """
+        b64 = base64.b64encode(content).decode("ascii")
+        escaped_path = shlex.quote(resolved)
+        if len(b64) <= _UPLOAD_CHUNK_SIZE:
+            return self._run_raw(
+                f"mkdir -p $(dirname {escaped_path}) && printf '%s' '{b64}' | base64 -d > {escaped_path}"
+            )
+
+        escaped_part = shlex.quote(f"{resolved}.b64part")
+        resp = self._run_raw(f"mkdir -p $(dirname {escaped_path}) && : > {escaped_part}")
+        for start in range(0, len(b64), _UPLOAD_CHUNK_SIZE):
+            if resp.exit_code != 0:
+                break
+            chunk = b64[start : start + _UPLOAD_CHUNK_SIZE]
+            resp = self._run_raw(f"printf '%s' '{chunk}' >> {escaped_part}")
+        if resp.exit_code == 0:
+            resp = self._run_raw(f"base64 -d {escaped_part} > {escaped_path} && rm -f {escaped_part}")
+        if resp.exit_code != 0:
+            self._run_raw(f"rm -f {escaped_part}")
+        return resp
 
     def download_files(
         self,
