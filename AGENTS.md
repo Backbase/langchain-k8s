@@ -168,9 +168,21 @@ No secrets or credentials are required for unit tests.
 
 | Workflow | Trigger | What it does |
 |----------|---------|--------------|
-| `ci.yml` | PR to `main` | Lint, type check, unit tests on Python 3.11 and 3.12 |
+| `ci.yml` | PR to `main` or `support/**`, push to `support/**` | Lint, type check, unit tests on Python 3.11 and 3.12 |
 | `integration.yml` | Manual (`workflow_dispatch`) | Spin up Kind, run integration tests |
-| `publish.yml` | GitHub release published | Build and publish package to PyPI |
+| `publish.yml` | GitHub release published | Verify tag, build and publish package to PyPI |
+
+## Releasing
+
+Releases are cut from `main` or from a `support/<major>.<minor>.x` branch. Support branches carry fixes for
+older lines that stay compatible with an older `k8s-agent-sandbox` / agent-sandbox controller; cut them from the
+last release tag of that line (e.g. `git switch -c support/0.5.x 0.5.2`).
+
+1. Bump `src/langchain_k8s/_version.py` on the branch being released.
+2. Create a GitHub release whose tag equals that version (no `v` prefix) and whose target is the branch.
+3. `publish.yml` fails unless the tag matches `_version.py` and the tagged commit is on `main` or a `support/*`
+   branch. After publishing it moves the "Latest" badge back to the highest version, so a support release never
+   replaces the newest line as "Latest".
 
 ## Do Not
 
