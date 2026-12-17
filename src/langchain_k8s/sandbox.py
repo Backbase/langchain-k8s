@@ -52,6 +52,7 @@ logger = logging.getLogger(__name__)
 _DEFAULT_MAX_OUTPUT_SIZE = 1_048_576  # 1 MB
 _DEFAULT_COMMAND_TIMEOUT = 300  # 5 minutes
 _DEFAULT_ROOT_DIR = "/tmp"
+_UPLOAD_CHUNK_SIZE = 64 * 1024  # base64 chars per command; well under MAX_ARG_STRLEN (128 KiB)
 _DEFAULT_ROUTER_NAMESPACE = "agent-sandbox-system"
 _DEFAULT_SANDBOXD_ROOT = "/workspace"
 _DEFAULT_GREP_MAX_FILE_BYTES = 1_048_576
@@ -1012,10 +1013,7 @@ class KubernetesSandbox(BaseSandbox):
                 results.append(FileUploadResponse(path=path, error=error))
                 continue
             try:
-                b64 = base64.b64encode(content).decode("ascii")
-                escaped_path = shlex.quote(resolved)
-                cmd = f"mkdir -p $(dirname {escaped_path}) && printf '%s' '{b64}' | base64 -d > {escaped_path}"
-                resp = self._run_raw(cmd)
+                resp = self._upload_one(resolved, content)
                 if resp.exit_code != 0:
                     file_error = _classify_error(resp.output)
                     logger.debug(
@@ -1037,6 +1035,34 @@ class KubernetesSandbox(BaseSandbox):
                 logger.warning("upload_files: sandbox=%s path=%s exception: %s", self.id, path, exc)
                 results.append(FileUploadResponse(path=path, error="invalid_path"))
         return results
+
+    def _upload_one(self, resolved: str, content: bytes) -> ExecuteResponse:
+        """Write *content* to *resolved*, splitting large payloads into chunks.
+
+        The runtime passes the whole ``sh -c`` command to the kernel as a
+        single argument, which Linux caps at ``MAX_ARG_STRLEN`` (128 KiB).
+        Payloads above ``_UPLOAD_CHUNK_SIZE`` are therefore appended to a
+        ``.b64part`` file chunk by chunk and decoded in place at the end.
+        """
+        b64 = base64.b64encode(content).decode("ascii")
+        escaped_path = shlex.quote(resolved)
+        if len(b64) <= _UPLOAD_CHUNK_SIZE:
+            return self._run_raw(
+                f"mkdir -p $(dirname {escaped_path}) && printf '%s' '{b64}' | base64 -d > {escaped_path}"
+            )
+
+        escaped_part = shlex.quote(f"{resolved}.b64part")
+        resp = self._run_raw(f"mkdir -p $(dirname {escaped_path}) && : > {escaped_part}")
+        for start in range(0, len(b64), _UPLOAD_CHUNK_SIZE):
+            if resp.exit_code != 0:
+                break
+            chunk = b64[start : start + _UPLOAD_CHUNK_SIZE]
+            resp = self._run_raw(f"printf '%s' '{chunk}' >> {escaped_part}")
+        if resp.exit_code == 0:
+            resp = self._run_raw(f"base64 -d {escaped_part} > {escaped_path} && rm -f {escaped_part}")
+        if resp.exit_code != 0:
+            self._run_raw(f"rm -f {escaped_part}")
+        return resp
 
     def download_files(
         self,

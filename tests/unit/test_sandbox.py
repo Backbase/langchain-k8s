@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import re
+import shlex
 import threading
 from collections.abc import Iterator
 from contextlib import contextmanager
@@ -398,6 +400,56 @@ class TestUploadFiles:
             results = sb.upload_files([("/a.txt", b"ok"), ("/b.txt", b"fail")])
             assert results[0].error is None
             assert results[1].error == "permission_denied"
+            sb.stop()
+
+    def test_upload_small_file_is_single_command(self) -> None:
+        mock = make_mock_client()
+        handle = mock._mock_sandbox_handle
+        with patch("k8s_agent_sandbox.SandboxClient", return_value=mock):
+            sb = KubernetesSandbox(warmpool_name="t", namespace="n")
+            sb.upload_files([("/tmp/small.txt", b"x" * 1000)])
+            cmds = [c[0][0] for c in handle.commands.run.call_args_list]
+            assert len(cmds) == 1
+            assert ".b64part" not in cmds[0]
+            sb.stop()
+
+    def test_upload_large_file_is_chunked_under_arg_limit(self) -> None:
+        import base64 as b64
+
+        content = bytes(range(256)) * 1200  # ~300 KB, ~410 KB of base64
+        mock = make_mock_client()
+        handle = mock._mock_sandbox_handle
+        with patch("k8s_agent_sandbox.SandboxClient", return_value=mock):
+            sb = KubernetesSandbox(warmpool_name="t", namespace="n")
+            results = sb.upload_files([("/tmp/big.bin", content)])
+            assert results[0].error is None
+            cmds = [c[0][0] for c in handle.commands.run.call_args_list]
+            assert len(cmds) > 3
+            assert all(len(c.encode()) < 128 * 1024 for c in cmds)
+            inner = [shlex.split(c)[2] for c in cmds]
+            chunks = [m.group(1) for c in inner if (m := re.search(r"printf '%s' '([A-Za-z0-9+/=]+)' >>", c))]
+            assert b64.b64decode("".join(chunks)) == content
+            assert "base64 -d /tmp/big.bin.b64part > /tmp/big.bin" in inner[-1]
+            sb.stop()
+
+    def test_upload_large_file_cleans_up_on_failure(self) -> None:
+        mock = make_mock_client()
+        handle = mock._mock_sandbox_handle
+        cmds: list[str] = []
+
+        def run_effect(cmd: str, timeout: int = 60) -> FakeExecutionResult:
+            cmds.append(cmd)
+            if ">>" in cmd and len(cmds) == 3:
+                return FakeExecutionResult(stderr="No space left on device", exit_code=1)
+            return FakeExecutionResult(exit_code=0)
+
+        handle.commands.run = run_effect
+        with patch("k8s_agent_sandbox.SandboxClient", return_value=mock):
+            sb = KubernetesSandbox(warmpool_name="t", namespace="n")
+            results = sb.upload_files([("/tmp/big.bin", b"y" * 300_000)])
+            assert results[0].error is not None
+            assert "rm -f /tmp/big.bin.b64part" in cmds[-1]
+            assert not any("base64 -d" in c for c in cmds)
             sb.stop()
 
 
