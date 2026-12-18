@@ -743,6 +743,10 @@ k8s/
 └── sandboxd-warmpool.yaml         # SandboxWarmPool for sandboxd
 ```
 
+### Releasing
+
+Maintainers: see [RELEASING.md](https://github.com/Backbase/langchain-k8s/blob/main/RELEASING.md) for how to publish a new version to PyPI.
+
 ---
 
 ## License
