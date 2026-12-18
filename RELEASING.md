@@ -11,8 +11,9 @@ You do not need a PyPI account.
 
 Anyone with write access can start a release, but nothing is pushed or published until a maintainer approves it.
 The `publish-pypi` job runs in the `pypi` environment, which requires a review from one of its **required
-reviewers**: the `backend-leadership` team, `acacioas`, `fnxpt`, `cheshirsky`, `yash-kapila` and `eltntawy`. A
-maintainer can approve their own run.
+reviewers**: the [`delivery-factory`](https://github.com/orgs/Backbase/teams/delivery-factory) team (which holds the
+Maintain role on this repository), the `backend-leadership` team (Admin), and the admins `acacioas`, `fnxpt` and
+`cheshirsky`. A maintainer can approve their own run.
 
 When a run is waiting, a maintainer opens it and clicks **Review deployments → pypi → Approve and deploy**, or:
 
@@ -20,8 +21,9 @@ When a run is waiting, a maintainer opens it and clicks **Review deployments →
 gh run view <run-id> --repo Backbase/langchain-k8s --web
 ```
 
-To change who can approve, edit **Settings → Environments → pypi → Required reviewers**. It takes at most six users
-or teams and all six are used, so add new maintainers to a team rather than as individuals.
+To make someone a maintainer who can release, add them to the `delivery-factory` team; that grants both the Maintain
+role and release approval. Environment reviewers cannot be roles, only people or teams (at most six), so avoid adding
+individuals under **Settings → Environments → pypi → Required reviewers**.
 The environment also only accepts runs from `main`, `support/*` and `X.Y.Z` release tags, so a run from a feature
 branch can never publish.
 
