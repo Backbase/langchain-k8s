@@ -304,7 +304,7 @@ No secrets or credentials are required — not for unit tests, and not for integ
 | Workflow          | Trigger                                            | What it does                                                                              |
 | ----------------- | -------------------------------------------------- | ----------------------------------------------------------------------------------------- |
 | `ci.yml`          | PR to `main` or `support/**`, push to `support/**` | Lint + format check + pyright; unit tests on Python 3.11 and 3.12                          |
-| `integration.yml` | Manual (`workflow_dispatch`)                       | `python-version` choice input; installs Kind via `helm/kind-action` (`install_only: true`), runs `kind-setup.sh`, integration tests, teardown `if: always()` |
+| `integration.yml` | Manual (`workflow_dispatch`), or PR to `main` / `support/**` touching code, tests, `k8s/`, `scripts/` or deps | On PRs an optional (not required) check that waits for a maintainer to approve the `integration` environment, Python 3.11; manual runs take a `python-version` choice input and need no approval. Installs Kind via `helm/kind-action` (`install_only: true`), runs `kind-setup.sh`, integration tests, teardown `if: always()` |
 | `publish.yml`     | GitHub release published, or manual (`workflow_dispatch`) | Verifies the tag, `uv build`, then PyPI trusted publishing, then attaches `dist/*` to the release (manual runs can push a `bump` of `_version.py` first, and create the tag and release with generated notes after PyPI succeeds) |
 
 CI does not invoke `make` — it duplicates the raw commands. Keep the Makefile and the workflows in step when changing either.

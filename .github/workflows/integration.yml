@@ -1,6 +1,18 @@
 name: Integration Tests
 
 on:
+  pull_request:
+    branches:
+      - main
+      - "support/**"
+    paths:
+      - "src/**"
+      - "tests/**"
+      - "k8s/**"
+      - "scripts/**"
+      - "pyproject.toml"
+      - "uv.lock"
+      - ".github/workflows/integration.yml"
   workflow_dispatch:
     inputs:
       python-version:
@@ -15,18 +27,27 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: integration-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+env:
+  PYTHON_VERSION: ${{ inputs.python-version || '3.11' }}
+
 jobs:
   integration-tests:
-    name: Integration tests (Python ${{ inputs.python-version }})
+    name: Integration tests (Python ${{ inputs.python-version || '3.11' }})
     runs-on: ubuntu-latest
+    # On pull requests this is an optional check that waits for a maintainer to approve the integration environment.
+    environment: ${{ github.event_name == 'pull_request' && 'integration' || '' }}
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
 
       - name: Install uv
         uses: astral-sh/setup-uv@d4b2f3b6ecc6e67c4457f6d3e41ec42d3d0fcb86 # v5
 
-      - name: Set up Python ${{ inputs.python-version }}
-        run: uv python install ${{ inputs.python-version }}
+      - name: Set up Python ${{ env.PYTHON_VERSION }}
+        run: uv python install "$PYTHON_VERSION"
 
       - name: Install dependencies
         run: uv sync --all-groups
