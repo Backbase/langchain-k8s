@@ -39,7 +39,9 @@ jobs:
     name: Integration tests (Python ${{ inputs.python-version || '3.11' }})
     runs-on: ubuntu-latest
     # On pull requests this is an optional check that waits for a maintainer to approve the integration environment.
-    environment: ${{ github.event_name == 'pull_request' && 'integration' || '' }}
+    environment:
+      name: ${{ github.event_name == 'pull_request' && 'integration' || '' }}
+      deployment: false
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
 
