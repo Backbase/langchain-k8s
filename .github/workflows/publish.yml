@@ -97,22 +97,22 @@ jobs:
     outputs:
       sha: ${{ steps.bump.outputs.sha || needs.build.outputs.sha }}
     steps:
-      - name: Check RELEASE_TOKEN
+      - name: Check RELEASE_DEPLOY_KEY
         if: inputs.bump != '' && inputs.bump != 'none'
         env:
-          HAS_RELEASE_TOKEN: ${{ secrets.RELEASE_TOKEN != '' }}
+          HAS_DEPLOY_KEY: ${{ secrets.RELEASE_DEPLOY_KEY != '' }}
         run: |
-          if [ "$HAS_RELEASE_TOKEN" != "true" ]; then
-            echo "::error::The pypi environment has no RELEASE_TOKEN secret; see RELEASING.md, or run with bump 'none'"
+          if [ "$HAS_DEPLOY_KEY" != "true" ]; then
+            echo "::error::The pypi environment has no RELEASE_DEPLOY_KEY secret; see RELEASING.md, or run with bump 'none'"
             exit 1
           fi
 
-      # The bump goes straight to a protected branch, which needs a repo admin's token.
+      # GITHUB_TOKEN cannot bypass the branch ruleset; deploy keys are on its bypass list.
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
         if: inputs.bump != '' && inputs.bump != 'none'
         with:
           ref: ${{ needs.build.outputs.sha }}
-          token: ${{ secrets.RELEASE_TOKEN }}
+          ssh-key: ${{ secrets.RELEASE_DEPLOY_KEY }}
 
       - name: Push version bump
         id: bump

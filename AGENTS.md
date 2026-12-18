@@ -319,8 +319,8 @@ The full maintainer process is in [RELEASING.md](RELEASING.md). In short:
 
 1. Either run `publish.yml` manually on the branch (`gh workflow run publish.yml --ref <branch> -f bump=patch`),
    which waits for a maintainer to approve the `pypi` environment, pushes the `_version.py` bump with the
-   `RELEASE_TOKEN` admin token (a `pypi` environment secret; `bump=none` skips it), publishes to PyPI and then creates
-   the tag and release with generated notes;
+   `RELEASE_DEPLOY_KEY` deploy key (a `pypi` environment secret; deploy keys bypass the branch ruleset; `bump=none`
+   skips it), publishes to PyPI and then creates the tag and release with generated notes;
 2. or bump `src/langchain_k8s/_version.py` in a PR, then create a GitHub release whose tag equals that version (no
    `v` prefix) and whose target is the branch.
 3. `publish.yml` fails unless the tag matches `_version.py` and the commit is on `main` or a `support/*` branch; a
