@@ -51,7 +51,7 @@ k8s/                 # Kubernetes manifests for local development
 scripts/             # kind-setup.sh / kind-teardown.sh
 
 .github/workflows/
-  publish.yml        # Publishes to PyPI on GitHub release
+  publish.yml        # Publishes to PyPI on GitHub release, or tags + releases + publishes when run manually
   ci.yml             # Runs unit tests on pull requests (linting, type check, tests)
   integration.yml    # Manually triggered integration tests against Kind cluster
 ```
@@ -305,7 +305,7 @@ No secrets or credentials are required — not for unit tests, and not for integ
 | ----------------- | -------------------------------------------------- | ----------------------------------------------------------------------------------------- |
 | `ci.yml`          | PR to `main` or `support/**`, push to `support/**` | Lint + format check + pyright; unit tests on Python 3.11 and 3.12                          |
 | `integration.yml` | Manual (`workflow_dispatch`)                       | `python-version` choice input; installs Kind via `helm/kind-action` (`install_only: true`), runs `kind-setup.sh`, integration tests, teardown `if: always()` |
-| `publish.yml`     | GitHub release published                           | Verifies the tag, `uv build`, then PyPI trusted publishing, then attaches `dist/*` to the release |
+| `publish.yml`     | GitHub release published, or manual (`workflow_dispatch`) | Verifies the tag, `uv build`, then PyPI trusted publishing, then attaches `dist/*` to the release (manual runs can push a `bump` of `_version.py` first, and create the tag and release with generated notes after PyPI succeeds) |
 
 CI does not invoke `make` — it duplicates the raw commands. Keep the Makefile and the workflows in step when changing either.
 
@@ -315,11 +315,17 @@ Releases are cut from `main` or from a `support/<major>.<minor>.x` branch. Suppo
 older lines that stay compatible with an older `k8s-agent-sandbox` / agent-sandbox controller; cut them from the
 last release tag of that line (e.g. `git switch -c support/0.5.x 0.5.2`).
 
-1. Bump `src/langchain_k8s/_version.py` on the branch being released.
-2. Create a GitHub release whose tag equals that version (no `v` prefix) and whose target is the branch.
-3. `publish.yml` fails unless the tag matches `_version.py` and the tagged commit is on `main` or a `support/*`
-   branch. After publishing it moves the "Latest" badge back to the highest version, so a support release never
-   replaces the newest line as "Latest".
+The full maintainer process is in [RELEASING.md](RELEASING.md). In short:
+
+1. Either run `publish.yml` manually on the branch (`gh workflow run publish.yml --ref <branch> -f bump=patch`),
+   which waits for a maintainer to approve the `pypi` environment, pushes the `_version.py` bump with the
+   `RELEASE_DEPLOY_KEY` deploy key (a `pypi` environment secret; deploy keys bypass the branch ruleset; `bump=none`
+   skips it), publishes to PyPI and then creates the tag and release with generated notes;
+2. or bump `src/langchain_k8s/_version.py` in a PR, then create a GitHub release whose tag equals that version (no
+   `v` prefix) and whose target is the branch.
+3. `publish.yml` fails unless the tag matches `_version.py` and the commit is on `main` or a `support/*` branch; a
+   manual run also fails if the tag already exists. After publishing it moves the "Latest" badge back to the highest
+   version, so a support release never replaces the newest line as "Latest".
 
 ## Do Not
 

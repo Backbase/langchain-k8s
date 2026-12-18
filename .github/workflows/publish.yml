@@ -3,6 +3,13 @@ name: Publish to PyPI
 on:
   release:
     types: [published]
+  workflow_dispatch:
+    inputs:
+      bump:
+        description: Bump _version.py and push the bump before publishing ("none" releases the version already there)
+        type: choice
+        options: [none, patch, minor, major]
+        default: none
 
 permissions: {}
 
@@ -12,24 +19,54 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: read
+    outputs:
+      tag: ${{ steps.tag.outputs.tag }}
+      previous_tag: ${{ steps.tag.outputs.previous_tag }}
+      sha: ${{ steps.tag.outputs.sha }}
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
         with:
           fetch-depth: 0
 
-      - name: Verify tag matches version and release branch
+      # Only edits the working tree; publish-pypi commits and pushes the same bump once a maintainer approves.
+      - name: Apply version bump
+        if: inputs.bump != '' && inputs.bump != 'none'
         env:
-          TAG: ${{ github.event.release.tag_name }}
+          BUMP: ${{ inputs.bump }}
         run: |
           VERSION=$(sed -n 's/^__version__ = "\(.*\)"$/\1/p' src/langchain_k8s/_version.py)
+          IFS=. read -r MAJOR MINOR PATCH <<< "$VERSION"
+          case "$BUMP" in
+            major) NEW="$((MAJOR + 1)).0.0" ;;
+            minor) NEW="$MAJOR.$((MINOR + 1)).0" ;;
+            patch) NEW="$MAJOR.$MINOR.$((PATCH + 1))" ;;
+          esac
+          sed -i "s/^__version__ = \".*\"$/__version__ = \"$NEW\"/" src/langchain_k8s/_version.py
+
+      - name: Resolve and verify release tag
+        id: tag
+        env:
+          RELEASE_TAG: ${{ github.event.release.tag_name }}
+        run: |
+          VERSION=$(sed -n 's/^__version__ = "\(.*\)"$/\1/p' src/langchain_k8s/_version.py)
+          TAG=${RELEASE_TAG:-$VERSION}
           if [ "$TAG" != "$VERSION" ]; then
             echo "::error::Release tag '$TAG' does not match _version.py '$VERSION'"
             exit 1
           fi
-          if ! git branch -r --contains HEAD | grep -qE '^\s*origin/(main|support/.+)$'; then
-            echo "::error::Tag '$TAG' is not on main or a support/* branch"
+          if ! grep -qE '^\s*origin/(main|support/.+)$' <<< "$(git branch -r --contains HEAD)"; then
+            echo "::error::Commit $(git rev-parse HEAD) ($TAG) is not on main or a support/* branch"
             exit 1
           fi
+          if [ "$GITHUB_EVENT_NAME" = "workflow_dispatch" ]; then
+            if git rev-parse -q --verify "refs/tags/$TAG" >/dev/null; then
+              echo "::error::Tag '$TAG' already exists; run with a bump, or bump src/langchain_k8s/_version.py first"
+              exit 1
+            fi
+            echo "previous_tag=$(git describe --tags --abbrev=0 HEAD 2>/dev/null || true)" >> "$GITHUB_OUTPUT"
+          fi
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
 
       - name: Install uv
         uses: astral-sh/setup-uv@d4b2f3b6ecc6e67c4457f6d3e41ec42d3d0fcb86 # v5
@@ -46,6 +83,7 @@ jobs:
           name: python-package-distributions
           path: dist/
 
+  # The pypi environment requires a maintainer's approval, so nothing is pushed or published before it.
   publish-pypi:
     name: Publish to PyPI
     needs: build
@@ -56,7 +94,39 @@ jobs:
     permissions:
       contents: read
       id-token: write
+    outputs:
+      sha: ${{ steps.bump.outputs.sha || needs.build.outputs.sha }}
     steps:
+      - name: Check RELEASE_DEPLOY_KEY
+        if: inputs.bump != '' && inputs.bump != 'none'
+        env:
+          HAS_DEPLOY_KEY: ${{ secrets.RELEASE_DEPLOY_KEY != '' }}
+        run: |
+          if [ "$HAS_DEPLOY_KEY" != "true" ]; then
+            echo "::error::The pypi environment has no RELEASE_DEPLOY_KEY secret; see RELEASING.md, or run with bump 'none'"
+            exit 1
+          fi
+
+      # GITHUB_TOKEN cannot bypass the branch ruleset; deploy keys are on its bypass list.
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+        if: inputs.bump != '' && inputs.bump != 'none'
+        with:
+          ref: ${{ needs.build.outputs.sha }}
+          ssh-key: ${{ secrets.RELEASE_DEPLOY_KEY }}
+
+      - name: Push version bump
+        id: bump
+        if: inputs.bump != '' && inputs.bump != 'none'
+        env:
+          TAG: ${{ needs.build.outputs.tag }}
+        run: |
+          sed -i "s/^__version__ = \".*\"$/__version__ = \"$TAG\"/" src/langchain_k8s/_version.py
+          git config user.name "$GITHUB_ACTOR"
+          git config user.email "$GITHUB_ACTOR_ID+$GITHUB_ACTOR@users.noreply.github.com"
+          git commit -am "chore: bump version to $TAG"
+          git push origin "HEAD:refs/heads/$GITHUB_REF_NAME"
+          echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+
       - name: Download distribution artifacts
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
@@ -67,13 +137,17 @@ jobs:
         uses: pypa/gh-action-pypi-publish@dc37677b2e1c63e2034f94d8a5b11f265b73ba33 # v1.14.2
 
   github-release:
-    name: Upload assets & create deployment
-    needs: publish-pypi
+    name: GitHub release & deployment
+    needs: [build, publish-pypi]
     runs-on: ubuntu-latest
     permissions:
       contents: write
       deployments: write
       id-token: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      TAG: ${{ needs.build.outputs.tag }}
     steps:
       - name: Download distribution artifacts
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
@@ -81,32 +155,37 @@ jobs:
           name: python-package-distributions
           path: dist/
 
-      - name: Upload release assets
+      # Releases created with GITHUB_TOKEN do not trigger workflows, so this does not re-run publish.yml.
+      - name: Create release with generated notes
+        if: github.event_name == 'workflow_dispatch'
         env:
-          GH_TOKEN: ${{ github.token }}
-        run: gh release upload "${{ github.event.release.tag_name }}" dist/* --repo "${{ github.repository }}"
+          PREVIOUS_TAG: ${{ needs.build.outputs.previous_tag }}
+          SHA: ${{ needs.publish-pypi.outputs.sha }}
+        run: |
+          gh release create "$TAG" dist/* --target "$SHA" --title "$TAG" --generate-notes \
+            ${PREVIOUS_TAG:+--notes-start-tag=$PREVIOUS_TAG}
+
+      - name: Upload release assets
+        if: github.event_name == 'release'
+        run: gh release upload "$TAG" dist/*
 
       - name: Create GitHub deployment
-        env:
-          GH_TOKEN: ${{ github.token }}
         run: |
-          gh api repos/${{ github.repository }}/deployments \
-            -f ref="${{ github.event.release.tag_name }}" \
+          gh api "repos/$GH_REPO/deployments" \
+            -f ref="$TAG" \
             -f environment="pypi" \
-            -f description="Published langchain-k8s ${{ github.event.release.tag_name }} to PyPI" \
+            -f description="Published langchain-k8s $TAG to PyPI" \
             -F auto_merge=false \
             -f required_contexts='[]' \
             --jq '.id' | while read -r DEPLOY_ID; do
-              gh api repos/${{ github.repository }}/deployments/${DEPLOY_ID}/statuses \
+              gh api "repos/$GH_REPO/deployments/${DEPLOY_ID}/statuses" \
                 -f state="success" \
-                -f environment_url="https://pypi.org/project/langchain-k8s/${{ github.event.release.tag_name }}/" \
+                -f environment_url="https://pypi.org/project/langchain-k8s/$TAG/" \
                 -f description="Deployed to PyPI"
             done
 
       - name: Keep "Latest" on the highest version
-        env:
-          GH_TOKEN: ${{ github.token }}
         run: |
-          HIGHEST=$(gh release list --repo "${{ github.repository }}" --exclude-drafts --exclude-pre-releases \
+          HIGHEST=$(gh release list --exclude-drafts --exclude-pre-releases \
             --limit 1000 --json tagName --jq '.[].tagName' | sort -V | tail -1)
-          gh release edit "$HIGHEST" --latest --repo "${{ github.repository }}"
+          gh release edit "$HIGHEST" --latest
