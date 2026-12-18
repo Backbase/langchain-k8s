@@ -725,10 +725,6 @@ uv run pytest tests/integration/ -v -m integration
 ./scripts/kind-teardown.sh
 ```
 
-In CI, pull requests that touch code, tests, manifests or dependencies get an optional **Integration tests** check
-that runs against a Kind cluster once a maintainer approves it (**Review deployments → integration**). It is not
-required for merging. You can also run it on any branch from **Actions → Integration Tests → Run workflow**.
-
 The setup script will:
 
 1. Create a Kind cluster named `langchain-k8s`
