@@ -5,7 +5,23 @@ Every release goes to [PyPI](https://pypi.org/project/langchain-k8s/) through
 [trusted publishing](https://docs.pypi.org/trusted-publishers/), so there is no API token to manage: PyPI trusts
 `publish.yml` running in this repository's `pypi` environment, and nothing else.
 
-You need write access to this repository. You do not need a PyPI account.
+You do not need a PyPI account.
+
+## Who can release
+
+Anyone with write access can start a release, but nothing is pushed or published until a maintainer approves it.
+The `publish-pypi` job runs in the `pypi` environment, which requires a review from one of its **required
+reviewers**: the `backend-leadership` team, `acacioas`, `fnxpt` and `cheshirsky`, i.e. the repository admins. A
+maintainer can approve their own run.
+
+When a run is waiting, a maintainer opens it and clicks **Review deployments → pypi → Approve and deploy**, or:
+
+```bash
+gh run view <run-id> --repo Backbase/langchain-k8s --web
+```
+
+To change who can approve, edit **Settings → Environments → pypi → Required reviewers** (at most six users or teams).
+The environment also only accepts runs from protected branches, so a run from a feature branch can never publish.
 
 ## Versioning
 
@@ -57,14 +73,17 @@ On a `support/*` branch use `patch` (or `none`); a `minor` bump there would coll
 
 The workflow:
 
-1. With a bump, commits `chore: bump version to X.Y.Z` (authored by whoever ran the workflow) and pushes it
-   straight to the branch, bypassing the pull-request requirement. See [one-time setup](#one-time-setup).
-2. Reads the version from `_version.py` and fails if that tag already exists. This catches a forgotten bump.
-3. Builds the sdist and wheel with `uv build`, then publishes them to PyPI.
-4. Only after PyPI accepts the upload, creates the tag and the GitHub release on that commit. The release notes
-   are generated from the pull requests merged since the previous tag on that branch, and the built files are
+1. Applies the bump (if any) to the checkout, reads the version from `_version.py`, and fails if that tag already
+   exists. This catches a forgotten bump. Then builds the sdist and wheel with `uv build`.
+2. Waits for a maintainer to approve the `pypi` environment (see [who can release](#who-can-release)).
+3. With a bump, commits `chore: bump version to X.Y.Z` (authored by whoever ran the workflow) and pushes it
+   straight to the branch, bypassing the pull-request requirement (see [one-time setup](#one-time-setup)). If the
+   branch moved since the run started, the push is rejected and nothing is published; run again.
+4. Publishes the built files to PyPI.
+5. Only after PyPI accepts the upload, creates the tag and the GitHub release on the release commit. The release
+   notes are generated from the pull requests merged since the previous tag on that branch, and the built files are
    attached.
-5. Records a deployment in the `pypi` environment and keeps the "Latest" badge on the highest version.
+6. Records a deployment in the `pypi` environment and keeps the "Latest" badge on the highest version.
 
 If the build or the PyPI step fails, no tag or release is created. Fix the problem and run the workflow again; if
 the bump commit was already pushed, run it with `bump: none` so the version is not bumped twice.
@@ -73,14 +92,17 @@ the bump commit was already pushed, run it with `bump: none` so the version is n
 
 Pushing the bump to a protected branch needs a token that is allowed to bypass branch protection. `GITHUB_TOKEN`
 is not, and a GitHub App can only bypass the review requirement, not the required CI checks. The workflow therefore
-uses a repository admin's token, stored as the `RELEASE_TOKEN` Actions secret:
+uses a repository admin's token, stored as the `RELEASE_TOKEN` secret **of the `pypi` environment**:
 
 1. A repository admin creates a [fine-grained personal access token](https://github.com/settings/personal-access-tokens/new)
    with resource owner **Backbase**, repository access **Only select repositories → langchain-k8s**, and repository
    permission **Contents: Read and write**. The organization may need to approve it.
-2. Store it: `gh secret set RELEASE_TOKEN --repo Backbase/langchain-k8s`, then paste the token.
+2. Store it: `gh secret set RELEASE_TOKEN --env pypi --repo Backbase/langchain-k8s`, then paste the token.
 3. Keep **Do not allow bypassing the above settings** off in the `main` and `support/*` branch protection rules;
    that is what lets an admin's push through.
+
+Never store it as a repository secret: any workflow on any branch can read those, so anyone with write access could
+take an admin token. As an environment secret it only reaches approved jobs running from protected branches.
 
 The token is only used to push the bump commit. Runs with `bump: none` and manual releases work without it. When the
 token expires, runs with a bump fail with a push error until it is replaced.
@@ -95,8 +117,8 @@ gh release edit X.Y.Z --repo Backbase/langchain-k8s --notes-file notes.md
 ### Manual
 
 Use this when you want to write the release notes before anything is published. Create a GitHub release whose tag
-is the new version and whose target is the branch. Publishing the release starts `publish.yml`, which builds,
-uploads to PyPI and attaches the files to your release.
+is the new version and whose target is the branch. Publishing the release starts `publish.yml`, which builds, waits
+for a maintainer's approval, uploads to PyPI and attaches the files to your release.
 
 ```bash
 gh release create X.Y.Z --repo Backbase/langchain-k8s --target main --title X.Y.Z --notes-file notes.md
@@ -137,11 +159,12 @@ from the last tag on the support branch, and the "Latest" badge stays on the new
 | Error in the workflow                                     | Cause and fix                                                                                                                       |
 | --------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------- |
 | `Tag 'X.Y.Z' already exists; run with a bump, …`          | The version was not bumped since the last release. Run again with a `bump`, or merge a bump pull request first.                      |
-| `The RELEASE_TOKEN secret is not set`                     | A run with a `bump` needs the admin token. Do the [one-time setup](#one-time-setup), or bump in a pull request and use `bump: none`. |
+| `The pypi environment has no RELEASE_TOKEN secret`        | A run with a `bump` needs the admin token. Do the [one-time setup](#one-time-setup), or bump in a pull request and use `bump: none`. |
 | The bump push is rejected (`protected branch hook declined`, `403`) | `RELEASE_TOKEN` expired, lost admin access, or branch protection now enforces rules for admins. Replace the token or re-check protection. |
-| `Releases run from main or a support/* branch`            | A run with a `bump` was started from another branch. Pick `main` or a `support/*` branch.                                          |
+| The bump push is rejected as non-fast-forward             | Someone merged to the branch after the run started. Nothing was published; run the workflow again.                                 |
+| The `publish-pypi` job shows **Waiting**                  | It needs a maintainer's approval. See [who can release](#who-can-release).                                                         |
 | `Release tag 'X' does not match _version.py 'Y'`          | Manual path only: the release tag differs from `_version.py` on the target commit. Delete the release and tag, then recreate them.  |
 | `… is not on main or a support/* branch`                  | The workflow ran from, or the release targets, another branch. Merge to `main` or a `support/*` branch first.                       |
-| The `pypi` job waits or is rejected by the environment    | The `pypi` environment only deploys from protected branches. Protect the support branch, or run from `main`.                        |
+| The `pypi` job is rejected by the environment             | The `pypi` environment only deploys from protected branches. Protect the support branch, or run from `main`.                        |
 | PyPI returns `400 File already exists`                    | That version was already uploaded. Bump to the next version; PyPI never reuses one.                                                  |
 | PyPI returns `invalid-publisher`                          | The trusted publisher on PyPI no longer matches this repository, `publish.yml` or the `pypi` environment. A PyPI project owner must fix it. |

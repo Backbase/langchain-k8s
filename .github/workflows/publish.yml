@@ -6,7 +6,7 @@ on:
   workflow_dispatch:
     inputs:
       bump:
-        description: Bump _version.py and push the bump before releasing ("none" releases the version already there)
+        description: Bump _version.py and push the bump before publishing ("none" releases the version already there)
         type: choice
         options: [none, patch, minor, major]
         default: none
@@ -24,26 +24,16 @@ jobs:
       previous_tag: ${{ steps.tag.outputs.previous_tag }}
       sha: ${{ steps.tag.outputs.sha }}
     steps:
-      # The bump is pushed straight to a protected branch, which needs a repo admin's token.
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
         with:
           fetch-depth: 0
-          token: ${{ inputs.bump != '' && inputs.bump != 'none' && secrets.RELEASE_TOKEN || github.token }}
 
-      - name: Bump version
+      # Only edits the working tree; publish-pypi commits and pushes the same bump once a maintainer approves.
+      - name: Apply version bump
         if: inputs.bump != '' && inputs.bump != 'none'
         env:
           BUMP: ${{ inputs.bump }}
-          HAS_RELEASE_TOKEN: ${{ secrets.RELEASE_TOKEN != '' }}
         run: |
-          if [ "$HAS_RELEASE_TOKEN" != "true" ]; then
-            echo "::error::The RELEASE_TOKEN secret is not set; see RELEASING.md, or run with bump 'none'"
-            exit 1
-          fi
-          if ! grep -qE '^(main|support/.+)$' <<< "$GITHUB_REF_NAME"; then
-            echo "::error::Releases run from main or a support/* branch, not '$GITHUB_REF_NAME'"
-            exit 1
-          fi
           VERSION=$(sed -n 's/^__version__ = "\(.*\)"$/\1/p' src/langchain_k8s/_version.py)
           IFS=. read -r MAJOR MINOR PATCH <<< "$VERSION"
           case "$BUMP" in
@@ -51,15 +41,7 @@ jobs:
             minor) NEW="$MAJOR.$((MINOR + 1)).0" ;;
             patch) NEW="$MAJOR.$MINOR.$((PATCH + 1))" ;;
           esac
-          if git rev-parse -q --verify "refs/tags/$NEW" >/dev/null; then
-            echo "::error::Tag '$NEW' already exists"
-            exit 1
-          fi
           sed -i "s/^__version__ = \".*\"$/__version__ = \"$NEW\"/" src/langchain_k8s/_version.py
-          git config user.name "$GITHUB_ACTOR"
-          git config user.email "$GITHUB_ACTOR_ID+$GITHUB_ACTOR@users.noreply.github.com"
-          git commit -am "chore: bump version to $NEW"
-          git push origin "HEAD:$GITHUB_REF_NAME"
 
       - name: Resolve and verify release tag
         id: tag
@@ -101,6 +83,7 @@ jobs:
           name: python-package-distributions
           path: dist/
 
+  # The pypi environment requires a maintainer's approval, so nothing is pushed or published before it.
   publish-pypi:
     name: Publish to PyPI
     needs: build
@@ -111,7 +94,39 @@ jobs:
     permissions:
       contents: read
       id-token: write
+    outputs:
+      sha: ${{ steps.bump.outputs.sha || needs.build.outputs.sha }}
     steps:
+      - name: Check RELEASE_TOKEN
+        if: inputs.bump != '' && inputs.bump != 'none'
+        env:
+          HAS_RELEASE_TOKEN: ${{ secrets.RELEASE_TOKEN != '' }}
+        run: |
+          if [ "$HAS_RELEASE_TOKEN" != "true" ]; then
+            echo "::error::The pypi environment has no RELEASE_TOKEN secret; see RELEASING.md, or run with bump 'none'"
+            exit 1
+          fi
+
+      # The bump goes straight to a protected branch, which needs a repo admin's token.
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+        if: inputs.bump != '' && inputs.bump != 'none'
+        with:
+          ref: ${{ needs.build.outputs.sha }}
+          token: ${{ secrets.RELEASE_TOKEN }}
+
+      - name: Push version bump
+        id: bump
+        if: inputs.bump != '' && inputs.bump != 'none'
+        env:
+          TAG: ${{ needs.build.outputs.tag }}
+        run: |
+          sed -i "s/^__version__ = \".*\"$/__version__ = \"$TAG\"/" src/langchain_k8s/_version.py
+          git config user.name "$GITHUB_ACTOR"
+          git config user.email "$GITHUB_ACTOR_ID+$GITHUB_ACTOR@users.noreply.github.com"
+          git commit -am "chore: bump version to $TAG"
+          git push origin "HEAD:refs/heads/$GITHUB_REF_NAME"
+          echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+
       - name: Download distribution artifacts
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
@@ -145,7 +160,7 @@ jobs:
         if: github.event_name == 'workflow_dispatch'
         env:
           PREVIOUS_TAG: ${{ needs.build.outputs.previous_tag }}
-          SHA: ${{ needs.build.outputs.sha }}
+          SHA: ${{ needs.publish-pypi.outputs.sha }}
         run: |
           gh release create "$TAG" dist/* --target "$SHA" --title "$TAG" --generate-notes \
             ${PREVIOUS_TAG:+--notes-start-tag=$PREVIOUS_TAG}
