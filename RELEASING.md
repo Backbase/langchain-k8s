@@ -12,8 +12,8 @@ You do not need a PyPI account.
 Anyone with write access can start a release, but nothing is pushed or published until a maintainer approves it.
 The `publish-pypi` job runs in the `pypi` environment, which requires a review from one of its **required
 reviewers**: the [`delivery-factory`](https://github.com/orgs/Backbase/teams/delivery-factory) team (which holds the
-Maintain role on this repository), the `backend-leadership` team (Admin), and the admins `acacioas`, `fnxpt` and
-`cheshirsky`. A maintainer can approve their own run.
+Maintain role on this repository) and the admins `acacioas`, `fnxpt` and `cheshirsky`. A maintainer can approve
+their own run.
 
 When a run is waiting, a maintainer opens it and clicks **Review deployments → pypi → Approve and deploy**, or:
 
