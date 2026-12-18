@@ -11,7 +11,7 @@ You do not need a PyPI account.
 
 Anyone with write access can start a release, but nothing is pushed or published until a maintainer approves it.
 The `publish-pypi` job runs in the `pypi` environment, which requires a review from one of its **required
-reviewers**: the `backend-leadership` team, `acacioas`, `fnxpt` and `cheshirsky`, i.e. the repository admins. A
+reviewers**: the `backend-leadership` team, `acacioas`, `fnxpt`, `cheshirsky`, `yash-kapila` and `eltntawy`. A
 maintainer can approve their own run.
 
 When a run is waiting, a maintainer opens it and clicks **Review deployments → pypi → Approve and deploy**, or:
@@ -20,7 +20,8 @@ When a run is waiting, a maintainer opens it and clicks **Review deployments →
 gh run view <run-id> --repo Backbase/langchain-k8s --web
 ```
 
-To change who can approve, edit **Settings → Environments → pypi → Required reviewers** (at most six users or teams).
+To change who can approve, edit **Settings → Environments → pypi → Required reviewers**. It takes at most six users
+or teams and all six are used, so add new maintainers to a team rather than as individuals.
 The environment also only accepts runs from `main`, `support/*` and `X.Y.Z` release tags, so a run from a feature
 branch can never publish.
 
